@@ -45,7 +45,7 @@ async function upsertDailyLog(
   userId: string,
   logDate: string,
   dayType: string,
-  fields: { gym_completed?: boolean; workout_key?: WorkoutKey }
+  fields: { gym_completed?: boolean; workout_key?: WorkoutKey; home_completed?: boolean; home_session?: string }
 ): Promise<void> {
   const { error } = await supabase.from('daily_logs').upsert(
     { user_id: userId, log_date: logDate, day_type: dayType, ...fields },
@@ -338,6 +338,7 @@ interface WorkoutViewProps {
   logDate: string           // 'YYYY-MM-DD'
   dayType: string
   workoutKey?: WorkoutKey   // A/B/C/D — saved on completion
+  homeSessionId?: string    // 'core' | 'bands' | 'bike' — saved on completion instead of gym
   initialSetLogs: InitialSetLog[]
   weekStart?: string        // for writing notes-for-next-week
 }
@@ -371,6 +372,7 @@ export default function WorkoutView({
   logDate,
   dayType,
   workoutKey,
+  homeSessionId,
   initialSetLogs,
   weekStart,
 }: WorkoutViewProps) {
@@ -436,10 +438,12 @@ export default function WorkoutView({
       liveExercises[i]?.type === 'cardio' ? l.cardioCompleted : true
     )
     if (allStrengthDone && allCardioDone) {
-      await upsertDailyLog(supabase, userId, logDate, dayType, {
-        gym_completed: true,
-        ...(workoutKey ? { workout_key: workoutKey } : {}),
-      })
+      await upsertDailyLog(supabase, userId, logDate, dayType,
+        homeSessionId
+          ? { home_completed: true, home_session: homeSessionId }
+          : { gym_completed: true, ...(workoutKey ? { workout_key: workoutKey } : {}) }
+      )
+      if (homeSessionId) router.refresh()
     }
   }
 

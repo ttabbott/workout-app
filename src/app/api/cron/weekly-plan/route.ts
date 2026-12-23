@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
   const weekStart = getWeekStart()
   const lastWeekStart = getLastWeekStart()
 
-  // Get all distinct user IDs that have logged in the last 30 days (active users)
+  // Active users: anyone with a daily log (gym, home, yoga) or a logged set in the last 30 days
   const thirtyDaysAgo = new Date()
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30)
 
@@ -44,8 +44,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Failed to fetch users' }, { status: 500 })
   }
 
+  // Any logged set (gym or home) also counts as being active
+  const { data: activeSetUsers } = await supabase
+    .from('set_logs')
+    .select('user_id')
+    .gte('log_date', thirtyDaysAgo.toISOString().slice(0, 10))
+
   // Deduplicate user IDs
-  const userIds = [...new Set((activeUsers ?? []).map((r: { user_id: string }) => r.user_id))]
+  const userIds = [...new Set(
+    [...(activeUsers ?? []), ...(activeSetUsers ?? [])].map((r: { user_id: string }) => r.user_id)
+  )]
   console.log(`[cron/weekly-plan] Generating plans for ${userIds.length} users`)
 
   const results: { userId: string; status: 'ok' | 'error'; error?: string }[] = []

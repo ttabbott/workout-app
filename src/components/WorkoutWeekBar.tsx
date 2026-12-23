@@ -25,7 +25,7 @@ export default function WorkoutWeekBar({ completedKeys, suggestedKey, activeKey,
 
   function pick(key: WorkoutKey) {
     setOpen(false)
-    router.push(key === suggestedKey ? '/' : `/?workout=${key}`)
+    router.push(key === suggestedKey ? '/?do=gym' : `/?do=gym&workout=${key}`)
   }
 
   return (

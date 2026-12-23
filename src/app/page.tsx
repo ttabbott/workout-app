@@ -14,10 +14,15 @@ import Header from '@/components/Header'
 import StatsBar from '@/components/StatsBar'
 import WorkoutView, { InitialSetLog } from '@/components/WorkoutView'
 import FillerCardioView from '@/components/FillerCardioView'
-import YogaCheckIn from '@/components/YogaCheckIn'
 import GeneratePlanButton from '@/components/GeneratePlanButton'
 import WeeklyNotes from '@/components/WeeklyNotes'
 import WorkoutWeekBar from '@/components/WorkoutWeekBar'
+import TodayPicker from '@/components/TodayPicker'
+import GuidedSessionView from '@/components/GuidedSessionView'
+import Link from 'next/link'
+import { DailyLog } from '@/lib/stats'
+import { HOME_SESSIONS, isHomeSessionId, fitToTime } from '@/lib/home-sessions'
+import { getTodaySuggestions, daysSinceYoga, Place } from '@/lib/suggestions'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTH_NAMES = [
@@ -28,7 +33,7 @@ const MONTH_NAMES = [
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<{ workout?: string }>
+  searchParams: Promise<{ workout?: string; do?: string; where?: string; mins?: string }>
 }) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -38,7 +43,10 @@ export default async function HomePage({
   const logDate = now.toISOString().slice(0, 10)
   const weekStart = getWeekStart()
 
-  const { workout: workoutParam } = await searchParams
+  const { workout: workoutParam, do: doParam, where: whereParam, mins: minsParam } = await searchParams
+  const place: Place | null = whereParam === 'gym' || whereParam === 'home' ? whereParam : null
+  const minutes = [15, 30, 45, 60].includes(Number(minsParam)) ? Number(minsParam) : null
+  const pick = doParam === 'gym' || isHomeSessionId(doParam) ? doParam : null
 
   // ── Fetch last 60 days of daily logs ──────────────────────────────────────
   const sixtyDaysAgo = new Date(now)
@@ -46,11 +54,14 @@ export default async function HomePage({
 
   const { data: recentLogs } = await supabase
     .from('daily_logs')
-    .select('log_date, day_type, gym_completed, yoga_completed, workout_key')
+    .select('log_date, day_type, gym_completed, yoga_completed, workout_key, home_session, home_completed')
     .eq('user_id', user.id)
     .gte('log_date', sixtyDaysAgo.toISOString().slice(0, 10))
 
-  const allLogs = recentLogs ?? []
+  const allLogs = (recentLogs ?? []) as DailyLog[]
+  const todayLog = allLogs.find((l) => l.log_date === logDate) ?? null
+  const yesterdayStr = new Date(Date.parse(logDate) - 86400000).toISOString().slice(0, 10)
+  const yesterdayLog = allLogs.find((l) => l.log_date === yesterdayStr) ?? null
   const weekLogs = filterToThisWeek(allLogs)
 
   // ── Determine today's workout ─────────────────────────────────────────────
@@ -62,7 +73,9 @@ export default async function HomePage({
   const pickedKey = workoutParam && VALID_KEYS.includes(workoutParam as WorkoutKey) && !completedKeys.has(workoutParam as WorkoutKey)
     ? workoutParam as WorkoutKey
     : null
-  const activeKey = pickedKey ?? suggestedKey
+  // If a gym workout was already finished today, keep showing that one
+  const doneTodayKey = todayLog?.gym_completed && todayLog.workout_key ? todayLog.workout_key : null
+  const activeKey = doneTodayKey ?? pickedKey ?? suggestedKey
 
   const isFiller = activeKey === 'filler'
 
@@ -112,14 +125,26 @@ export default async function HomePage({
   }))
 
   // ── Fetch today's yoga state ──────────────────────────────────────────────
-  const { data: todayLog } = await supabase
-    .from('daily_logs')
-    .select('yoga_completed')
-    .eq('user_id', user.id)
-    .eq('log_date', logDate)
-    .maybeSingle()
-
-  const yogaDoneToday = todayLog?.yoga_completed ?? false
+  // ── Today's options ("What are we doing today?") ──────────────────────────
+  const dow = now.getDay()
+  const daysLeftThisWeek = dow === 0 ? 1 : 8 - dow
+  const gymInProgressToday = initialSetLogs.some((l) => l.completed && !l.exercise_id.startsWith('h-'))
+  const suggestions = getTodaySuggestions({
+    place,
+    minutes,
+    nextGymKey: suggestedKey,
+    nextGymLabel: suggestedKey === 'filler' ? '' : (aiWorkouts?.[suggestedKey] ?? WORKOUTS[suggestedKey]).label,
+    gymMinutes: 40,
+    gymDoneToday: !!doneTodayKey,
+    gymInProgressToday: gymInProgressToday && !doneTodayKey,
+    gymLeftThisWeek: 4 - completedKeys.size,
+    daysLeftThisWeek,
+    today: todayLog,
+    yesterday: yesterdayLog,
+    daysSinceYoga: daysSinceYoga(allLogs, logDate),
+  })
+  const homeSession = pick && pick !== 'gym' ? fitToTime(HOME_SESSIONS[pick], minutes) : null
+  const backHref = `/?${new URLSearchParams({ ...(place ? { where: place } : {}), ...(minutes ? { mins: String(minutes) } : {}) })}`
 
   // ── Fetch this week's user note ───────────────────────────────────────────
   const { data: noteRow } = await supabase
@@ -154,20 +179,25 @@ export default async function HomePage({
       <Header email={user.email ?? ''} />
 
       <main className="max-w-lg mx-auto px-4 py-5">
-        {/* Date + workout badge */}
+        {/* Date */}
         <div className="mb-5">
           <div className="flex items-center justify-between gap-2 mb-1">
             <h1 className="text-2xl font-bold text-white">{dateLabel}</h1>
-            <span className={`text-xs font-semibold px-3 py-1.5 rounded-full border ${badgeClass}`}>
-              {workoutBadge}
-            </span>
-          </div>
-          <p className="text-gray-400 text-sm">
-            {todayWorkout.label}
-            {hasPlan && (
-              <span className="ml-2 text-xs text-indigo-400 font-medium">✨ AI</span>
+            {pick === 'gym' && (
+              <span className={`text-xs font-semibold px-3 py-1.5 rounded-full border ${badgeClass}`}>
+                {workoutBadge}
+              </span>
             )}
-          </p>
+          </div>
+          {pick === 'gym' && (
+            <p className="text-gray-400 text-sm">
+              {todayWorkout.label}
+              {hasPlan && <span className="ml-2 text-xs text-indigo-400 font-medium">✨ AI</span>}
+            </p>
+          )}
+          {homeSession && (
+            <p className="text-gray-400 text-sm">{homeSession.label} · about {homeSession.minutes} min</p>
+          )}
         </div>
 
         {/* Stats */}
@@ -178,62 +208,75 @@ export default async function HomePage({
           totalDays={weekly.totalDays}
         />
 
-        {/* Week status + change workout */}
-        <WorkoutWeekBar
-          completedKeys={[...completedKeys]}
-          suggestedKey={suggestedKey}
-          activeKey={activeKey}
-          activeLabel={todayWorkout.label}
-          pickerOptions={pickerOptions}
-        />
+        {/* ── No pick yet: "What are we doing today?" ── */}
+        {!pick && <TodayPicker suggestions={suggestions} place={place} minutes={minutes} />}
 
-        {/* AI plan generation banner — shown if no plan yet and not filler */}
-        {!isFiller && !hasPlan && <GeneratePlanButton />}
+        {pick && (
+          <Link href={backHref} className="inline-block text-sm text-gray-400 hover:text-gray-200 mb-4">
+            ← Pick something else
+          </Link>
+        )}
 
-        {/* Today's workout — key forces remount when workout changes */}
-        {isFiller ? (
-          <FillerCardioView
-            exercises={todayWorkout.exercises}
-            userId={user.id}
-            logDate={logDate}
-          />
-        ) : (
+        {/* ── Gym workout ── */}
+        {pick === 'gym' && (
+          <>
+            <WorkoutWeekBar
+              completedKeys={[...completedKeys]}
+              suggestedKey={suggestedKey}
+              activeKey={activeKey}
+              activeLabel={todayWorkout.label}
+              pickerOptions={pickerOptions}
+            />
+
+            {!isFiller && !hasPlan && <GeneratePlanButton />}
+
+            {isFiller ? (
+              <FillerCardioView exercises={todayWorkout.exercises} userId={user.id} logDate={logDate} />
+            ) : (
+              <WorkoutView
+                key={activeKey}
+                exercises={todayWorkout.exercises}
+                workoutLabel={todayWorkout.label}
+                userId={user.id}
+                logDate={logDate}
+                dayType="gym"
+                workoutKey={activeKey as WorkoutKey}
+                initialSetLogs={initialSetLogs}
+                weekStart={weekStart}
+              />
+            )}
+
+            {!isFiller && (
+              <WeeklyNotes userId={user.id} weekStart={weekStart} initialNote={currentNote} />
+            )}
+          </>
+        )}
+
+        {/* ── Home strength / bike ── */}
+        {homeSession && homeSession.kind === 'strength' && homeSession.exercises && (
           <WorkoutView
-            key={activeKey}
-            exercises={todayWorkout.exercises}
-            workoutLabel={todayWorkout.label}
+            key={`home-${homeSession.id}-${homeSession.minutes}`}
+            exercises={homeSession.exercises}
+            workoutLabel={homeSession.label}
             userId={user.id}
             logDate={logDate}
-            dayType="gym"
-            workoutKey={activeKey as WorkoutKey}
+            dayType="home"
+            homeSessionId={homeSession.id}
             initialSetLogs={initialSetLogs}
             weekStart={weekStart}
           />
         )}
 
-        {/* Notes for next week */}
-        {!isFiller && (
-          <WeeklyNotes
-            userId={user.id}
-            weekStart={weekStart}
-            initialNote={currentNote}
-          />
-        )}
-
-        {/* Yoga — always shown */}
-        <div className="mt-4">
-          {!isFiller && (
-            <p className="text-xs text-gray-500 uppercase tracking-widest px-1 mb-3">
-              Yoga — Optional Today
-            </p>
-          )}
-          <YogaCheckIn
+        {/* ── Guided yoga / stretch ── */}
+        {homeSession && homeSession.kind === 'guided' && (
+          <GuidedSessionView
+            key={homeSession.id}
+            session={homeSession}
             userId={user.id}
             logDate={logDate}
-            dayType="gym"
-            initialDone={yogaDoneToday}
+            initialDone={!!todayLog?.home_completed && todayLog.home_session === homeSession.id}
           />
-        </div>
+        )}
       </main>
     </div>
   )

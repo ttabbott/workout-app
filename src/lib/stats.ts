@@ -3,10 +3,12 @@ import { WORKOUT_ORDER } from './workout-data'
 
 export interface DailyLog {
   log_date: string
-  day_type: 'gym' | 'yoga'
+  day_type: 'gym' | 'yoga' | 'home'
   gym_completed: boolean
   yoga_completed: boolean
   workout_key: WorkoutKey | null
+  home_session?: string | null
+  home_completed?: boolean
 }
 
 /** Returns the first uncompleted workout key for this week (A→B→C→D), or 'filler' if all done. */
